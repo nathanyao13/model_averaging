@@ -1,7 +1,7 @@
 """
-Operations on state dicts and task vectors. Pure tensor code: no model classes, no I/O.
+Operations on state dicts and task vectors: pure tensor code, no I/O.
 
-    merged = checkpoints.add(seed, merging.ties(vectors, density=0.2), scale=1.0)
+    merged = checkpoints.add(seed, merging.average(vectors), scale=1.0)
 """
 
 from collections.abc import Callable
@@ -17,6 +17,8 @@ def average(state_dicts: list[StateDict], weights: list[float] | None = None) ->
         weights = [1.0] * len(state_dicts)
     pairs = list(zip(weights, state_dicts, strict=True))  # ValueError on a length mismatch
     total = sum(weights)
+    if total == 0:
+        raise ValueError("weights sum to zero")
     return {name: sum(w * sd[name] for w, sd in pairs) / total for name in state_dicts[0]}
 
 

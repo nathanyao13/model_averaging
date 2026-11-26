@@ -22,9 +22,14 @@ T, VOCAB = create_submission.T, create_submission.VOCAB
 
 @torch.no_grad()
 def window_losses(model: torch.nn.Module, device: str, batch: int = 4, data_dir: str = DEV) -> dict[str, torch.Tensor]:
-    """Mean next-token cross-entropy of each non-overlapping T-token window, per domain (bf16 autocast).
-    Windows have equal length, so score() matches create_submission.file_loss up to rounding."""
-    return {d: _file_window_losses(model, os.path.join(data_dir, f"{d}.bin"), device, batch) for d in DOMAINS}
+    """Mean next-token cross-entropy of each non-overlapping T-token window, per domain, in eval mode with bf16
+    autocast. Windows have equal length, so score() matches create_submission.file_loss up to rounding."""
+    was_training = model.training
+    model.eval()
+    try:
+        return {d: _file_window_losses(model, os.path.join(data_dir, f"{d}.bin"), device, batch) for d in DOMAINS}
+    finally:
+        model.train(was_training)
 
 
 def _file_window_losses(model: torch.nn.Module, path: str, device: str, batch: int) -> torch.Tensor:
@@ -36,7 +41,7 @@ def _file_window_losses(model: torch.nn.Module, path: str, device: str, batch: i
         b = min(batch, n - start)
         chunk = tokens[start * T : (start + b) * T + 1]
         x, y = chunk[:-1].view(b, T), chunk[1:].view(b, T)
-        with torch.autocast(device, dtype=torch.bfloat16):
+        with torch.autocast(torch.device(device).type, dtype=torch.bfloat16):
             logits = create_submission.logits_of(model, x)
         loss = F.cross_entropy(logits[..., :VOCAB].float().reshape(-1, VOCAB), y.reshape(-1), reduction="none")
         losses.append(loss.view(b, T).mean(1).cpu())
@@ -56,6 +61,8 @@ def paired_bootstrap(
     seed: int = 0,
 ) -> tuple[float, float, float]:
     """score(a) - score(b) and its percentile interval, resampling the same windows for both within each domain."""
+    if a.keys() != b.keys() or any(a[d].shape != b[d].shape for d in a):
+        raise ValueError("a and b must have the same domains and windows")
     generator = torch.Generator().manual_seed(seed)
     resampled = torch.zeros(samples, dtype=torch.double)
     for domain in a:

@@ -48,4 +48,4 @@ def add(base: StateDict, vector: StateDict, scale: float = 1.0) -> StateDict:
 
 def is_ffn(name: str) -> bool:
     """True for feed-forward (MLP) tensors, e.g. transformer.h.3.mlp.c_fc.weight."""
-    return ".mlp." in name
+    return "mlp" in name.split(".")

@@ -14,16 +14,19 @@ import gpt
 def dev_dir(tmp_path):
     rng = np.random.default_rng(0)
     for domain in evaluation.DOMAINS:
-        data.write_tokens(tmp_path / f"{domain}.bin", rng.integers(0, evaluation.VOCAB, 2 * evaluation.T + 1))
+        # 3 windows plus a remainder: with batch=2, a full batch, a partial batch and trimmed tokens
+        data.write_tokens(tmp_path / f"{domain}.bin", rng.integers(0, evaluation.VOCAB, 3 * evaluation.T + 7))
     return tmp_path
 
 
-def test_score_matches_the_scorer(dev_dir):
+def test_score_matches_the_scorer_and_restores_mode(dev_dir):
     torch.manual_seed(0)
-    model = gpt.GPT(gpt.Config(block_size=evaluation.T, n_layer=1, n_head=2, n_embd=8)).eval()
-    losses = evaluation.window_losses(model, "cpu", data_dir=str(dev_dir))
+    model = gpt.GPT(gpt.Config(block_size=evaluation.T, n_layer=1, n_head=2, n_embd=8)).train()
+    losses = evaluation.window_losses(model, "cpu", batch=2, data_dir=str(dev_dir))
+    assert model.training
+    model.eval()
     expected = [
-        create_submission.file_loss(model, data.read_tokens(dev_dir / f"{d}.bin"), 4, "cpu") for d in evaluation.DOMAINS
+        create_submission.file_loss(model, data.read_tokens(dev_dir / f"{d}.bin"), 2, "cpu") for d in evaluation.DOMAINS
     ]
     assert evaluation.score(losses) == pytest.approx(sum(expected) / len(expected), abs=1e-5)
 
@@ -41,3 +44,9 @@ def test_bootstrap_interval_contains_the_difference():
     b = {d: torch.rand(50, generator=generator) for d in evaluation.DOMAINS}
     diff, low, high = evaluation.paired_bootstrap(a, b, samples=2_000)
     assert low < diff < high
+
+
+def test_bootstrap_rejects_unpaired_inputs():
+    a = {d: torch.rand(50) for d in evaluation.DOMAINS}
+    with pytest.raises(ValueError):
+        evaluation.paired_bootstrap(a, {d: torch.rand(1) for d in evaluation.DOMAINS})

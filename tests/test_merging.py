@@ -5,21 +5,25 @@ import torch
 
 import checkpoints
 import merging
-from test_checkpoints import random_state_dict
 
 
-def test_average_is_the_mean():
+def test_average_is_the_mean(random_state_dict):
     experts = [random_state_dict(seed) for seed in range(4)]
     merged = merging.average(experts)
     for name in merged:
         torch.testing.assert_close(merged[name], torch.stack([e[name] for e in experts]).mean(0))
 
 
-def test_average_normalizes_weights():
+def test_average_normalizes_weights(random_state_dict):
     a, b = random_state_dict(0), random_state_dict(1)
     merged = merging.average([a, b], weights=[3.0, 1.0])
     for name in merged:
         torch.testing.assert_close(merged[name], 0.75 * a[name] + 0.25 * b[name])
+
+
+def test_average_rejects_zero_sum_weights(random_state_dict):
+    with pytest.raises(ValueError):
+        merging.average([random_state_dict(0), random_state_dict(1)], weights=[1.0, -1.0])
 
 
 def test_low_rank_at_full_rank_reconstructs():
@@ -40,7 +44,7 @@ def test_low_rank_rejects_bad_rank():
         merging.low_rank(torch.randn(4, 3), rank=4)
 
 
-def test_split_ffn_partitions_and_averages_the_rest():
+def test_split_ffn_partitions_and_averages_the_rest(random_state_dict):
     experts = [random_state_dict(seed) for seed in range(4)]
     rest, ffns = merging.split_ffn(experts)
     assert set(rest).isdisjoint(ffns[0])

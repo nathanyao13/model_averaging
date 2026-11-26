@@ -1,6 +1,7 @@
 [tool.ruff]
 line-length = 120  # matches the provided code
 target-version = "py310"
+force-exclude = true  # honor extend-exclude for explicit paths too (editors, pre-commit)
 src = ["code", "solutions", "tests"]  # sys.path roots: gpt, data, checkpoints, ... sort as first-party
 extend-exclude = [  # provided files: keep diffs against upstream clean
     "code/",

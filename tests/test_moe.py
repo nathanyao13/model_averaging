@@ -102,6 +102,11 @@ def test_to_btx_rejects_bad_arguments(top_k, layers):
         moe.to_btx(dense(), n_experts=4, top_k=top_k, layers=layers)
 
 
+def test_to_phatgoose_rejects_rank_zero():
+    with pytest.raises(ValueError):
+        moe.to_phatgoose(dense(), n_experts=4, rank=0, top_k=2)
+
+
 def test_builders_keep_the_model_mode():
     assert not any(m.training for m in moe.to_btx(dense(), n_experts=4, top_k=2).modules())
     assert not any(m.training for m in moe.to_phatgoose(dense(), n_experts=4, rank=2, top_k=2).modules())

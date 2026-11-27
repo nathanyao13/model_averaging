@@ -161,6 +161,8 @@ def to_btx(model: gpt.GPT, n_experts: int, top_k: int, layers: list[int] | None 
 def to_phatgoose(model: gpt.GPT, n_experts: int, rank: int, top_k: int) -> gpt.GPT:
     """Swap every linear layer inside the blocks for a LoRAMoELinear, in place."""
     _check_top_k(top_k, n_experts)
+    if rank < 1:
+        raise ValueError(f"rank {rank} < 1")
     for block in model.transformer.h:
         for parent in (block.attn, block.mlp):
             for name, child in list(parent.named_children()):

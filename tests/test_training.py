@@ -44,21 +44,10 @@ def run_train(
     )
 
 
-def reference_loop(model, pools, *, steps, batch_size, micro_batch, lr, warmup, weight_decay, seed) -> list[float]:
-    """short_training.py's sampler, optimizer and train loop (sections 3-5), copied verbatim except
-    on CPU and without fused AdamW."""
-    device, seq_len = "cpu", model.config.block_size
-    rng = np.random.default_rng(seed)
-
-    def get_batch(n):
-        rows = []
-        for _ in range(n):
-            pool = pools[rng.integers(len(pools))]
-            start = rng.integers(len(pool) - seq_len - 1)
-            rows.append(pool[start : start + seq_len + 1])
-        xy = torch.from_numpy(np.stack(rows).astype(np.int64)).to(device)
-        return xy[:, :-1], xy[:, 1:]
-
+def reference_loop(model, get_batch, *, steps, batch_size, micro_batch, lr, warmup, weight_decay) -> list[float]:
+    """short_training.py's optimizer and train loop (sections 4-5), copied verbatim except on CPU and
+    without fused AdamW."""
+    device = "cpu"
     optimizer = torch.optim.AdamW(gpt.optimizer_groups(model, weight_decay), lr=lr, betas=(0.9, 0.95), eps=1e-8)
 
     def lr_at(step):
@@ -91,6 +80,18 @@ def test_sampler_targets_are_inputs_shifted_by_one():
     x, y = get_batch(3)
     assert x.shape == y.shape == (3, 16) and x.dtype == torch.int64
     assert torch.equal(y, x + 1)
+
+
+def test_sampler_draws_every_window():
+    one_window = training.sampler([np.arange(17, dtype=np.uint16)], seq_len=16, seed=0, device="cpu")
+    assert one_window(2)[0][:, 0].tolist() == [0, 0]
+    two_windows = training.sampler([np.arange(18, dtype=np.uint16)], seq_len=16, seed=0, device="cpu")
+    assert set(two_windows(32)[0][:, 0].tolist()) == {0, 1}
+
+
+def test_sampler_rejects_short_pools():
+    with pytest.raises(ValueError):
+        training.sampler([np.arange(16, dtype=np.uint16)], seq_len=16, seed=0, device="cpu")
 
 
 def test_sampler_follows_weights():
@@ -134,12 +135,29 @@ def test_adamw_leaves_frozen_parameters_unchanged():
 def test_train_matches_short_training_loop():
     model, reference = tiny_model(), tiny_model()
     losses = run_train(model)
+    get_batch = training.sampler(pools(), seq_len=TINY.block_size, seed=0, device="cpu")  # as in run_train
     expected = reference_loop(
-        reference, pools(), steps=4, batch_size=4, micro_batch=2, lr=1e-2, warmup=2, weight_decay=0.1, seed=0
+        reference, get_batch, steps=4, batch_size=4, micro_batch=2, lr=1e-2, warmup=2, weight_decay=0.1
     )
     torch.testing.assert_close(losses, expected)
     for (name, p), q in zip(model.state_dict().items(), reference.state_dict().values(), strict=True):
         torch.testing.assert_close(p, q, msg=name)
+
+
+def test_train_uses_scheduled_lr():
+    model, peak = tiny_model(), 1e-2
+    optimizer = training.adamw(model, lr=peak, weight_decay=0.1)
+    schedule = functools.partial(training.cosine, steps=10, warmup=4)
+    sample = training.sampler(pools(), seq_len=TINY.block_size, seed=0, device="cpu")
+    used = []
+
+    def get_batch(n):
+        used.append(optimizer.param_groups[0]["lr"] / optimizer.param_groups[0]["lr_mult"])
+        return sample(n)
+
+    training.train(model, optimizer, LambdaLR(optimizer, schedule), get_batch, steps=10, batch_size=2, micro_batch=2)
+    assert used == pytest.approx([peak * schedule(i) for i in range(10)])
+    assert used[-1] == pytest.approx(0.16 * peak, rel=0.01)  # final (0.1) is reached at step 10, after training
 
 
 def test_train_adds_aux_loss():
@@ -148,6 +166,11 @@ def test_train_adds_aux_loss():
     aux_losses = run_train(with_aux, aux_loss=lambda m: 100 * m.transformer.wpe.weight.square().sum())
     assert aux_losses[0] == plain_losses[0]  # returned losses exclude aux; step 0 precedes any update
     assert not torch.equal(plain.transformer.wpe.weight, with_aux.transformer.wpe.weight)
+
+
+def test_train_raises_on_nonfinite_gradient():
+    with pytest.raises(RuntimeError, match="non-finite"):
+        run_train(tiny_model(), aux_loss=lambda m: m.transformer.wpe.weight.sum() * float("nan"))
 
 
 def test_train_rejects_indivisible_batch():

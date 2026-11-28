@@ -34,13 +34,15 @@ def sampler(
 ) -> Callable[[int], Batch]:
     """get_batch(n): n random token windows, each from a pool drawn with probabilities `weights`
     (uniform if None). Targets are the inputs shifted by one token."""
+    if min(len(pool) for pool in pools) <= seq_len:
+        raise ValueError(f"every pool needs more than seq_len={seq_len} tokens")
     rng = np.random.default_rng(seed)
 
     def get_batch(n: int) -> Batch:
         rows = []
         for _ in range(n):
             pool = pools[rng.choice(len(pools), p=weights)]
-            start = rng.integers(len(pool) - seq_len - 1)
+            start = rng.integers(len(pool) - seq_len)  # every start whose window fits
             rows.append(pool[start : start + seq_len + 1])
         tokens = torch.from_numpy(np.stack(rows).astype(np.int64)).to(device)
         return tokens[:, :-1], tokens[:, 1:]
@@ -48,7 +50,8 @@ def sampler(
     return get_batch
 
 
-# Schedules: fraction of the peak learning rate at 0-indexed `step`, for LambdaLR.
+# Schedules: fraction of the peak learning rate at 0-indexed `step`, for LambdaLR. Decays end at
+# step == steps, one step after the last update, as in PyTorch and Hugging Face schedules.
 
 
 def linear(step: int, *, steps: int, warmup: int) -> float:
@@ -97,7 +100,8 @@ def train(
     log_every: int = 10,
 ) -> list[float]:
     """Minimize next-token cross-entropy plus aux_loss(model) with bf16 autocast, gradient accumulation and
-    gradient-norm clipping. `optimizer` comes from adamw(). Returns each step's mean cross-entropy."""
+    gradient-norm clipping. `optimizer` comes from adamw(). Returns each step's mean cross-entropy. Raises
+    RuntimeError if a gradient is NaN or infinite."""
     if batch_size % micro_batch:
         raise ValueError(f"batch_size {batch_size} is not a multiple of micro_batch {micro_batch}")
     accum = batch_size // micro_batch
@@ -111,7 +115,7 @@ def train(
             loss, aux = _backward(model, *get_batch(micro_batch), aux_loss, scale=1 / accum)
             step_loss += loss / accum
             step_aux += aux / accum
-        torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=True)  # fail fast on NaN/inf
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
         scheduler.step()

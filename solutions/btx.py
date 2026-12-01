@@ -24,8 +24,8 @@ serves only as a reference.
 
 ({0..11} is bash brace expansion: layers 0 to 11. The top-1 run, Switch routing, is about 124M active and 295M
 total.) Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log, and dev_window_losses_<step>.pt
-per dev evaluation to --out. With --eval-every, the model is also saved at each evaluation, so a failed run
-keeps its last evaluated checkpoint.
+per dev evaluation to --out, which must not hold an earlier run's outputs unless --overwrite is passed. With
+--eval-every, the model is also saved at each evaluation, so a failed run keeps its last evaluated checkpoint.
 """
 
 import argparse
@@ -103,14 +103,22 @@ def limit_violations(total: int, active: float) -> list[str]:
     return violations
 
 
+def previous_outputs(out: Path) -> list[Path]:
+    """Files that an earlier run of this script, or create_submission.py, left in `out`."""
+    named = [out / name for name in ("model.pt", "model_def.py", "train.log", "submission.log")]
+    return [path for path in named if path.exists()] + sorted(out.glob("dev_window_losses_*.pt"))
+
+
 def save(model: gpt.GPT, out: Path) -> None:
-    """model.pt and model_def.py, the files create_submission.py loads. model.pt is written elsewhere, then moved
-    into place, so an interrupted save keeps the previous checkpoint."""
+    """model.pt and model_def.py, the files create_submission.py loads. Each is written to a staging directory,
+    then moved into place, so an interrupted save leaves the previous files intact."""
     staging = out / ".saving"
     staging.mkdir(exist_ok=True)
     moe.save(model, str(staging))
-    os.replace(staging / "model.pt", out / "model.pt")
-    shutil.copyfile(ROOT / "solutions" / "moe_model_def.py", out / "model_def.py")
+    shutil.copyfile(ROOT / "solutions" / "moe_model_def.py", staging / "model_def.py")
+    for name in ("model.pt", "model_def.py"):
+        os.replace(staging / name, out / name)
+    staging.rmdir()
     logger.info("saved %s and model_def.py", out / "model.pt")
 
 
@@ -127,6 +135,7 @@ def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path, help="output directory")
+    parser.add_argument("--overwrite", action="store_true", help="delete an earlier run's outputs in --out first")
     parser.add_argument("--steps", required=True, type=int, help="optimizer steps (set from measured throughput)")
     parser.add_argument(
         "--top-k",
@@ -175,8 +184,11 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise SystemExit("PyTorch sees no GPU")
     args.out.mkdir(parents=True, exist_ok=True)
-    for stale in args.out.glob("dev_window_losses_*.pt"):  # from an earlier run, like the train.log rewritten below
-        stale.unlink()
+    previous = previous_outputs(args.out)
+    if previous and not args.overwrite:
+        raise SystemExit(f"{args.out} holds an earlier run's outputs: use a new --out, or --overwrite to delete them")
+    for path in previous:
+        path.unlink()
     logging.basicConfig(
         level=logging.INFO,
         format="%(message)s",

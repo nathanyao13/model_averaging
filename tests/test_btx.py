@@ -90,6 +90,22 @@ def test_active_parameters_count_only_the_routed_experts():
     assert top2.training and all(block.mlp.last_routing is None for block in top2.transformer.h)
 
 
+def test_previous_outputs(tmp_path):
+    assert btx.previous_outputs(tmp_path) == []
+    for name in ("model.pt", "train.log", "dev_window_losses_0.pt", "notes.txt"):
+        (tmp_path / name).touch()
+    found = {path.name for path in btx.previous_outputs(tmp_path)}
+    assert found == {"model.pt", "train.log", "dev_window_losses_0.pt"}  # never files this script did not write
+
+
+def test_save_stages_and_replaces_both_files(tmp_path):
+    model = moe.to_btx(gpt.GPT(TINY), n_experts=4, top_k=2)
+    (tmp_path / "model_def.py").write_text("stale")
+    btx.save(model, tmp_path)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.pt", "model_def.py"]  # staging removed
+    assert (tmp_path / "model_def.py").read_text() == (btx.ROOT / "solutions" / "moe_model_def.py").read_text()
+
+
 def test_limit_violations():
     assert btx.limit_violations(220_000_000, 147e6) == []
     assert btx.limit_violations(352_000_000, 124e6) == ["352.0M parameters > 300M"]

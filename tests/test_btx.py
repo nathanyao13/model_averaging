@@ -1,9 +1,14 @@
 """Checks on tiny random experts; needs no downloaded models or data."""
 
+import dataclasses
+
+import pytest
 import torch
 
 import btx
+import create_submission
 import gpt
+import moe_model_def as moe
 
 TINY = gpt.Config(block_size=16, vocab_size=64, n_layer=2, n_head=2, n_embd=8)
 PADDED_ROWS = 8  # released checkpoints pad the embedding beyond vocab_size
@@ -63,6 +68,17 @@ def test_no_moe_layers_gives_the_averaged_dense_model():
     assert isinstance(model.transformer.h[0].mlp, gpt.MLP)
     mean = torch.stack([s["transformer.h.0.mlp.c_fc.weight"] for s in sources]).mean(0)
     torch.testing.assert_close(model.transformer.h[0].mlp.c_fc.weight, mean)
+
+
+def test_active_parameters_count_only_the_routed_experts():
+    config = dataclasses.replace(TINY, vocab_size=create_submission.VOCAB)  # the scorer requires a full vocabulary
+    window = torch.zeros(config.block_size, dtype=torch.int64)
+    top1, top2 = (moe.to_btx(gpt.GPT(config), n_experts=4, top_k=k) for k in (1, 2))
+    ffn_weights = 2 * config.n_embd * 4 * config.n_embd  # c_fc + c_proj
+    assert btx.active_parameters(top2, window) - btx.active_parameters(top1, window) == pytest.approx(
+        config.n_layer * ffn_weights
+    )
+    assert top2.training and all(block.mlp.last_routing is None for block in top2.transformer.h)
 
 
 def test_identical_experts_match_the_dense_model():

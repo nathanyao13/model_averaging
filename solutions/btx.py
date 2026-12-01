@@ -3,10 +3,14 @@ Branch-Train-MiX (BTX, arXiv 2403.07816): each expert's feed-forward (FFN) layer
 mixture-of-experts layer, every other weight is averaged across the experts (sec. 3.2), and the whole model is
 finetuned on all four pools with a load-balancing loss (sec. 3.3, 4.1.2).
 
-    python3 solutions/btx.py --out runs/btx --steps 5                     # smoke test
-    python3 solutions/btx.py --out runs/btx_l5 --steps 1500 --layers 7 8 9 10 11
-    python3 solutions/btx.py --out runs/dense --steps 1500 --layers               # baseline: averaged, dense
-    python3 solutions/btx.py --out runs/upcycle --steps 1500 --init generalist    # baseline: sparse upcycling
+Defaults meet the course limits: top-1 routing in all layers (~124M active parameters per token). The paper's
+top-2 in all layers (~180M) exceeds the 150M limit, so it runs only with --over-limit, as a reference.
+
+    python3 solutions/btx.py --out runs/btx --steps 5 --warmup 2                         # smoke test
+    python3 solutions/btx.py --out runs/btx_top2_l5 --steps N --top-k 2 --layers 7 8 9 10 11   # ~147M active
+    python3 solutions/btx.py --out runs/btx_paper --steps N --top-k 2 --over-limit         # reference only
+    python3 solutions/btx.py --out runs/dense --steps N --layers                           # baseline: averaged, dense
+    python3 solutions/btx.py --out runs/upcycle --steps N --init generalist                # baseline: sparse upcycling
     python3 code/create_submission.py runs/btx
 
 Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log and dev_window_losses.pt to --out.
@@ -27,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
 import checkpoints  # noqa: E402
+import create_submission  # noqa: E402
 import data  # noqa: E402
 import evaluation  # noqa: E402
 import gpt  # noqa: E402
@@ -35,6 +40,7 @@ import moe_model_def as moe  # noqa: E402
 import training  # noqa: E402
 
 logger = logging.getLogger(__name__)
+ACTIVE_LIMIT = 150_000_000  # README rule 3: active parameters per token
 
 
 def moe_state_dict(experts: list[checkpoints.StateDict], layers: list[int], vocab_size: int) -> checkpoints.StateDict:
@@ -63,11 +69,19 @@ def build(config: gpt.Config, experts: list[checkpoints.StateDict], top_k: int, 
     return model
 
 
+def active_parameters(model: torch.nn.Module, window: torch.Tensor) -> float:
+    """The scorer's estimate of active parameters per token (create_submission.active_parameters), measured in
+    eval mode so that no routing is left behind for the load-balancing loss."""
+    was_training = model.training
+    try:
+        return create_submission.active_parameters(model.eval(), window, window.device.type)
+    finally:
+        model.train(was_training)
+
+
 def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> None:
-    """Every args.eval_every steps and after the last: log dev loss against training tokens (the compute curve)
-    and save the per-window losses for paired bootstrap intervals."""
-    if step != args.steps and not (args.eval_every and step % args.eval_every == 0):
-        return
+    """Log dev loss against training tokens (the compute curve) and save the per-window losses for paired
+    bootstrap intervals."""
     losses = evaluation.window_losses(model, "cuda")
     by_domain = " | ".join(f"{d} {w.mean().item():.4f}" for d, w in losses.items())
     tokens = step * args.batch_size * model.config.block_size
@@ -79,7 +93,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path, help="output directory")
     parser.add_argument("--steps", required=True, type=int, help="optimizer steps (set from measured throughput)")
-    parser.add_argument("--top-k", type=int, default=2, help="experts per token (BTX sec. 3.2: 2)")
+    parser.add_argument("--top-k", type=int, default=1, help="experts per token (BTX sec. 3.2: 2; 1 fits 150M)")
     parser.add_argument(
         "--layers", type=int, nargs="*", help="blocks that get MoE (BTX: all, the default; none: dense baseline)"
     )
@@ -89,6 +103,7 @@ def parse_args() -> argparse.Namespace:
         default="experts",
         help="experts: BTX; generalist: 4 copies of the generalist, i.e. sparse upcycling (BTX sec. 4.1.2)",
     )
+    parser.add_argument("--over-limit", action="store_true", help="allow > 150M active parameters (reference runs)")
     parser.add_argument("--eval-every", type=int, default=0, help="steps between dev evaluations (0: only at the end)")
     parser.add_argument("--alpha", type=float, default=0.01, help="load-balancing loss weight (BTX sec. 4.1.1)")
     parser.add_argument("--lr", type=float, default=1e-4, help="peak learning rate (BTX sec. 4.1.2)")
@@ -120,14 +135,22 @@ def main() -> None:
     else:
         experts = [checkpoints.load("generalist")[1]] * len(checkpoints.DOMAINS)
     model = build(config, experts, args.top_k, args.layers).cuda()
-    logger.info(
-        "model: %s parameters, MoE settings %s", f"{sum(p.numel() for p in model.parameters()):,}", model.moe_settings
-    )
-
     pools: list[np.ndarray] = [data.read_tokens(str(ROOT / "pool" / f"{d}.bin")) for d in checkpoints.DOMAINS]
+
+    active = active_parameters(model, torch.from_numpy(pools[0][: config.block_size].astype(np.int64)).cuda())
+    total = sum(p.numel() for p in model.parameters())
+    logger.info("model: %s parameters, %.1fM active, MoE %s", f"{total:,}", active / 1e6, model.moe_settings)
+    if active > ACTIVE_LIMIT and not args.over_limit:
+        raise SystemExit(f"{active / 1e6:.1f}M active parameters exceed the 150M limit (--over-limit to allow)")
+
     get_batch = training.sampler(pools, seq_len=config.block_size, seed=args.seed, device="cuda")
     optimizer = training.adamw(model, lr=args.lr, weight_decay=args.weight_decay)
     schedule = functools.partial(training.cosine, steps=args.steps, warmup=args.warmup, final=args.final)
+
+    def evaluate_during_training(step: int) -> None:
+        if args.eval_every and step % args.eval_every == 0 and step < args.steps:  # the last runs after saving
+            evaluate(model, args, step)
+
     training.train(
         model,
         optimizer,
@@ -137,12 +160,13 @@ def main() -> None:
         batch_size=args.batch_size,
         micro_batch=args.micro_batch,
         aux_loss=lambda m: args.alpha * moe.load_balancing_loss(m),
-        on_step=functools.partial(evaluate, model, args),
+        on_step=evaluate_during_training,
     )
 
-    moe.save(model, str(args.out))
+    moe.save(model, str(args.out))  # before the final evaluation, so a failed evaluation loses no training
     shutil.copyfile(ROOT / "solutions" / "moe_model_def.py", args.out / "model_def.py")
     logger.info("saved %s and model_def.py", args.out / "model.pt")
+    evaluate(model, args, args.steps)
 
 
 if __name__ == "__main__":

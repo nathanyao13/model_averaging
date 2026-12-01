@@ -62,6 +62,15 @@ def test_build_loads_every_weight_but_the_routers():
     assert model.lm_head.weight is model.transformer.wte.weight
 
 
+def test_build_takes_any_number_of_experts():
+    sources = experts(5)  # four domain experts plus the generalist
+    model = btx.build(TINY, sources, top_k=2, layers=[1])
+    assert len(model.transformer.h[1].mlp.experts) == 5
+    torch.testing.assert_close(
+        model.transformer.h[1].mlp.experts[4].c_proj.weight, sources[4]["transformer.h.1.mlp.c_proj.weight"]
+    )
+
+
 def test_no_moe_layers_gives_the_averaged_dense_model():
     sources = experts()
     model = btx.build(TINY, sources, top_k=2, layers=[])
@@ -81,12 +90,18 @@ def test_active_parameters_count_only_the_routed_experts():
     assert top2.training and all(block.mlp.last_routing is None for block in top2.transformer.h)
 
 
+def test_limit_violations():
+    assert btx.limit_violations(220_000_000, 147e6) == []
+    assert btx.limit_violations(352_000_000, 124e6) == ["352.0M parameters > 300M"]
+    assert len(btx.limit_violations(352_000_000, 180e6)) == 2
+
+
 def test_identical_experts_match_the_dense_model():
     source = experts(1)[0]
     dense = gpt.GPT(TINY).eval()
     embedding = source["transformer.wte.weight"][: TINY.vocab_size]
     dense.load_state_dict({**source, "transformer.wte.weight": embedding, "lm_head.weight": embedding})
-    routed = btx.build(TINY, [source] * 4, top_k=2, layers=None).eval()
+    routed = btx.build(TINY, [source] * 4, top_k=2, layers=None).eval()  # top-2 weights sum to 1
     x = torch.randint(0, TINY.vocab_size, (2, TINY.block_size), generator=torch.Generator().manual_seed(0))
     with torch.no_grad():
         torch.testing.assert_close(routed(x), dense(x))

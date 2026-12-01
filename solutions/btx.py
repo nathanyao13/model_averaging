@@ -97,16 +97,17 @@ def limit_violations(total: int, active: float) -> list[str]:
     """The course limits (README rule 3) that a model with these parameter counts breaks."""
     violations = []
     if total > create_submission.MAX_PARAMETERS:
-        violations.append(f"{total / 1e6:.1f}M parameters > 300M")
+        violations.append(f"{total / 1e6:.1f}M parameters > {create_submission.MAX_PARAMETERS / 1e6:.0f}M")
     if active > ACTIVE_LIMIT:
-        violations.append(f"{active / 1e6:.1f}M active > 150M")
+        violations.append(f"{active / 1e6:.1f}M active > {ACTIVE_LIMIT / 1e6:.0f}M")
     return violations
 
 
 def previous_outputs(out: Path) -> list[Path]:
     """Files that an earlier run of this script, or create_submission.py, left in `out`."""
-    named = [out / name for name in ("model.pt", "model_def.py", "train.log", "submission.log")]
-    return [path for path in named if path.exists()] + sorted(out.glob("dev_window_losses_*.pt"))
+    named = [out / name for name in ("model.pt", "model_def.py", "train.log")]
+    globbed = [*out.glob("submission*.log"), *out.glob("dev_window_losses_*.pt")]
+    return [path for path in named if path.exists()] + sorted(globbed)
 
 
 def save(model: gpt.GPT, out: Path) -> None:
@@ -187,34 +188,42 @@ def main() -> None:
     previous = previous_outputs(args.out)
     if previous and not args.overwrite:
         raise SystemExit(f"{args.out} holds an earlier run's outputs: use a new --out, or --overwrite to delete them")
-    for path in previous:
-        path.unlink()
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(args.out / "train.log", mode="w")],
-    )
-    logger.info("settings: %s", vars(args))
     torch.manual_seed(args.seed)
 
+    # Build and check the model before touching --out, so a run that cannot start leaves earlier outputs intact.
     config = gpt.config_from_header(gpt.read_header(checkpoints.path("seed")))
     names = [f"expert_{domain}" for domain in checkpoints.DOMAINS]
     if args.generalist_expert:
         names.append("generalist")
     if args.init == "generalist":
         names = ["generalist"] * len(names)
-    logger.info("experts: %s", names)
     loaded = {name: checkpoints.load(name)[1] for name in set(names)}
     model = build(config, [loaded[name] for name in names], args.top_k, args.layers).cuda()
     del loaded  # up to 2.5 GB of host memory, no longer needed
     pools: list[np.ndarray] = [data.read_tokens(str(ROOT / "pool" / f"{d}.bin")) for d in checkpoints.DOMAINS]
-
     active = active_parameters(model, torch.from_numpy(pools[0][: config.block_size].astype(np.int64)).cuda())
     total = create_submission.count_parameters(model)
-    logger.info("model: %s parameters, %.1fM active, MoE %s", f"{total:,}", active / 1e6, model.moe_settings)
     violations = limit_violations(total, active)
     if violations and not args.over_limit:
         raise SystemExit(f"over the course limits: {', '.join(violations)} (--over-limit to allow)")
+
+    for path in previous:
+        path.unlink()
+    shutil.rmtree(args.out / ".saving", ignore_errors=True)  # left by an interrupted save
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(message)s",
+        handlers=[logging.StreamHandler(), logging.FileHandler(args.out / "train.log", mode="w")],
+    )
+    logger.info("settings: %s", vars(args))
+    logger.info("experts: %s", names)
+    logger.info(
+        "model: %s parameters, %.1fM active, muP width_mult %g, MoE %s",
+        f"{total:,}",
+        active / 1e6,
+        config.width_mult,
+        model.moe_settings,
+    )
 
     get_batch = training.sampler(pools, seq_len=config.block_size, seed=args.seed, device="cuda")
     optimizer = training.adamw(model, lr=args.lr, weight_decay=args.weight_decay)

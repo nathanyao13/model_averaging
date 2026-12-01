@@ -92,10 +92,10 @@ def test_active_parameters_count_only_the_routed_experts():
 
 def test_previous_outputs(tmp_path):
     assert btx.previous_outputs(tmp_path) == []
-    for name in ("model.pt", "train.log", "dev_window_losses_0.pt", "notes.txt"):
+    written = {"model.pt", "train.log", "submission.log", "submission_test.log", "dev_window_losses_0.pt"}
+    for name in [*written, "notes.txt"]:
         (tmp_path / name).touch()
-    found = {path.name for path in btx.previous_outputs(tmp_path)}
-    assert found == {"model.pt", "train.log", "dev_window_losses_0.pt"}  # never files this script did not write
+    assert {path.name for path in btx.previous_outputs(tmp_path)} == written  # never files the workflow did not write
 
 
 def test_save_stages_and_replaces_both_files(tmp_path):

@@ -133,7 +133,7 @@ def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> None:
     torch.save(losses, args.out / f"dev_window_losses_{step}.pt")
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True, type=Path, help="output directory")
     parser.add_argument("--overwrite", action="store_true", help="delete an earlier run's outputs in --out first")
@@ -177,14 +177,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=32, help="sequences of 2,048 tokens per step")
     parser.add_argument("--micro-batch", type=int, default=4, help="sequences per forward pass")
     parser.add_argument("--seed", type=int, default=0, help="router initialization and data order")
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    # Checked here, not only in training.train, so an --overwrite run that cannot train keeps the earlier outputs.
+    if args.steps < 1:
+        parser.error("--steps must be at least 1")
+    if args.micro_batch < 1 or args.batch_size % args.micro_batch:
+        parser.error("--micro-batch must be positive and divide --batch-size")
+    return args
 
 
 def main() -> None:
     args = parse_args()
     if not torch.cuda.is_available():
         raise SystemExit("PyTorch sees no GPU")
-    args.out.mkdir(parents=True, exist_ok=True)
     previous = previous_outputs(args.out)
     if previous and not args.overwrite:
         raise SystemExit(f"{args.out} holds an earlier run's outputs: use a new --out, or --overwrite to delete them")
@@ -206,7 +211,9 @@ def main() -> None:
     violations = limit_violations(total, active)
     if violations and not args.over_limit:
         raise SystemExit(f"over the course limits: {', '.join(violations)} (--over-limit to allow)")
+    get_batch = training.sampler(pools, seq_len=config.block_size, seed=args.seed, device="cuda")
 
+    args.out.mkdir(parents=True, exist_ok=True)
     for path in previous:
         path.unlink()
     shutil.rmtree(args.out / ".saving", ignore_errors=True)  # left by an interrupted save
@@ -225,7 +232,6 @@ def main() -> None:
         model.moe_settings,
     )
 
-    get_batch = training.sampler(pools, seq_len=config.block_size, seed=args.seed, device="cuda")
     optimizer = training.adamw(model, lr=args.lr, weight_decay=args.weight_decay)
     schedule = functools.partial(training.cosine, steps=args.steps, warmup=args.warmup, final=args.final)
 

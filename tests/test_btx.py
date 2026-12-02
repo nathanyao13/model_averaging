@@ -98,6 +98,17 @@ def test_previous_outputs(tmp_path):
     assert {path.name for path in btx.previous_outputs(tmp_path)} == written  # never files the workflow did not write
 
 
+def test_previous_outputs_of_a_missing_directory(tmp_path):
+    assert btx.previous_outputs(tmp_path / "new") == []
+
+
+@pytest.mark.parametrize("bad", [["--steps", "0"], ["--batch-size", "5", "--micro-batch", "2"], ["--micro-batch", "0"]])
+def test_parse_args_rejects_untrainable_settings(bad):
+    with pytest.raises(SystemExit):
+        btx.parse_args(["--out", "runs/x", "--steps", "10", *bad])  # the later --steps wins
+    assert btx.parse_args(["--out", "runs/x", "--steps", "10"]).micro_batch == 4
+
+
 def test_save_stages_and_replaces_both_files(tmp_path):
     model = moe.to_btx(gpt.GPT(TINY), n_experts=4, top_k=2)
     (tmp_path / "model_def.py").write_text("stale")

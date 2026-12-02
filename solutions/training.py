@@ -132,7 +132,7 @@ def train(
                 base_lr,
                 time.time() - start,
             )
-        if on_step:
+        if on_step is not None:
             on_step(step + 1)
     return losses
 

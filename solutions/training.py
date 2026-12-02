@@ -98,10 +98,12 @@ def train(
     aux_loss: AuxLoss | None = None,
     clip: float = 1.0,
     log_every: int = 10,
+    on_step: Callable[[int], None] | None = None,
 ) -> list[float]:
     """Minimize next-token cross-entropy plus aux_loss(model) with bf16 autocast, gradient accumulation and
-    gradient-norm clipping. `optimizer` comes from adamw(). Returns each step's mean cross-entropy. Raises
-    RuntimeError if a gradient is NaN or infinite."""
+    gradient-norm clipping, calling on_step(completed_steps) after each step (e.g. to score dev). `optimizer`
+    comes from adamw(). Returns each step's mean cross-entropy. Raises RuntimeError if a gradient is NaN or
+    infinite."""
     if batch_size % micro_batch:
         raise ValueError(f"batch_size {batch_size} is not a multiple of micro_batch {micro_batch}")
     accum = batch_size // micro_batch
@@ -130,6 +132,8 @@ def train(
                 base_lr,
                 time.time() - start,
             )
+        if on_step is not None:
+            on_step(step + 1)
     return losses
 
 

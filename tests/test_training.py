@@ -168,6 +168,24 @@ def test_train_adds_aux_loss():
     assert not torch.equal(plain.transformer.wpe.weight, with_aux.transformer.wpe.weight)
 
 
+def test_train_calls_on_step_after_each_step():
+    model = tiny_model()
+    optimizer = training.adamw(model, lr=1e-3, weight_decay=0.0)
+    get_batch = training.sampler(pools(), seq_len=TINY.block_size, seed=0, device="cpu")
+    calls = []
+    training.train(
+        model,
+        optimizer,
+        LambdaLR(optimizer, lambda step: 1.0),
+        get_batch,
+        steps=3,
+        batch_size=2,
+        micro_batch=2,
+        on_step=calls.append,
+    )
+    assert calls == [1, 2, 3]
+
+
 def test_train_raises_on_nonfinite_gradient():
     with pytest.raises(RuntimeError, match="non-finite"):
         run_train(tiny_model(), aux_loss=lambda m: m.transformer.wpe.weight.sum() * float("nan"))

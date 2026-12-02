@@ -23,7 +23,7 @@ serves only as a reference.
     python3 code/create_submission.py runs/btx
 
 ({0..11} is bash brace expansion: layers 0 to 11. The top-1 run, Switch routing, is about 124M active and 295M
-total.) Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log, and dev_window_losses_<step>.pt
+total.) Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log, and dev_window_losses_<step>.json
 per dev evaluation to --out, which must not hold an earlier run's outputs unless --overwrite is passed. With
 --eval-every, the model is also saved at each evaluation, so a failed run keeps its last evaluated checkpoint.
 """
@@ -106,7 +106,7 @@ def limit_violations(total: int, active: float) -> list[str]:
 def previous_outputs(out: Path) -> list[Path]:
     """Files that an earlier run of this script, or create_submission.py, left in `out`."""
     named = [out / name for name in ("model.pt", "model_def.py", "train.log")]
-    globbed = [*out.glob("submission*.log"), *out.glob("dev_window_losses_*.pt")]
+    globbed = [*out.glob("submission*.log"), *out.glob("dev_window_losses_*.json")]
     return [path for path in named if path.exists()] + sorted(globbed)
 
 
@@ -125,12 +125,12 @@ def save(model: gpt.GPT, out: Path) -> None:
 
 def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> None:
     """Log dev loss against training tokens (the compute curve) and save the per-window losses, for paired
-    bootstrap intervals, as dev_window_losses_<step>.pt."""
+    bootstrap intervals, as dev_window_losses_<step>.json."""
     losses = evaluation.window_losses(model, "cuda")
     by_domain = " | ".join(f"{d} {w.mean().item():.4f}" for d, w in losses.items())
     tokens = step * args.batch_size * model.config.block_size
     logger.info("dev step %d | tokens %d | %s | mean %.4f", step, tokens, by_domain, evaluation.score(losses))
-    torch.save(losses, args.out / f"dev_window_losses_{step}.pt")
+    evaluation.save(losses, args.out / f"dev_window_losses_{step}.json")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

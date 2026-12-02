@@ -31,6 +31,13 @@ def test_score_matches_the_scorer_and_restores_mode(dev_dir):
     assert evaluation.score(losses) == pytest.approx(sum(expected) / len(expected), abs=1e-5)
 
 
+def test_save_and_load_round_trip_exactly(tmp_path):
+    losses = {d: torch.rand(5, generator=torch.Generator().manual_seed(i)) for i, d in enumerate(evaluation.DOMAINS)}
+    evaluation.save(losses, tmp_path / "losses.json")
+    loaded = evaluation.load(tmp_path / "losses.json")
+    assert loaded.keys() == losses.keys() and all(torch.equal(loaded[d], losses[d]) for d in losses)
+
+
 def test_bootstrap_of_a_constant_shift_is_exact():
     a = {d: torch.rand(50) for d in evaluation.DOMAINS}
     b = {d: losses - 0.1 for d, losses in a.items()}

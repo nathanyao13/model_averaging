@@ -92,7 +92,7 @@ def test_active_parameters_count_only_the_routed_experts():
 
 def test_previous_outputs(tmp_path):
     assert btx.previous_outputs(tmp_path) == []
-    written = {"model.pt", "train.log", "submission.log", "submission_test.log", "dev_window_losses_0.pt"}
+    written = {"model.pt", "train.log", "submission.log", "submission_test.log", "dev_window_losses_0.json"}
     for name in [*written, "notes.txt"]:
         (tmp_path / name).touch()
     assert {path.name for path in btx.previous_outputs(tmp_path)} == written  # never files the workflow did not write

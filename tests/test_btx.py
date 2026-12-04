@@ -21,7 +21,10 @@ def experts(n: int = 4) -> list[dict[str, torch.Tensor]]:
         torch.manual_seed(seed)
         state = {name: p.detach().clone() for name, p in gpt.GPT(TINY).named_parameters()}
         state["transformer.wte.weight"] = torch.cat(
-            [state["transformer.wte.weight"], torch.randn(PADDED_ROWS, TINY.n_embd)]
+            [
+                state["transformer.wte.weight"],
+                torch.randn(PADDED_ROWS, TINY.n_embd),
+            ]
         )
         out.append(state)
     return out
@@ -32,7 +35,8 @@ def test_experts_keep_their_ffn_and_the_rest_is_averaged():
     state = btx.moe_state_dict(sources, layers=[0, 1], vocab_size=TINY.vocab_size)
     for e, source in enumerate(sources):
         assert torch.equal(
-            state[f"transformer.h.1.mlp.experts.{e}.c_fc.weight"], source["transformer.h.1.mlp.c_fc.weight"]
+            state[f"transformer.h.1.mlp.experts.{e}.c_fc.weight"],
+            source["transformer.h.1.mlp.c_fc.weight"],
         )
     mean = torch.stack([s["transformer.h.1.attn.c_attn.weight"] for s in sources]).mean(0)
     torch.testing.assert_close(state["transformer.h.1.attn.c_attn.weight"], mean)
@@ -49,7 +53,10 @@ def test_ffns_outside_moe_layers_are_averaged():
 
 def test_embedding_is_trimmed_and_tied():
     state = btx.moe_state_dict(experts(), layers=[0, 1], vocab_size=TINY.vocab_size)
-    assert state["transformer.wte.weight"].shape == (TINY.vocab_size, TINY.n_embd)
+    assert state["transformer.wte.weight"].shape == (
+        TINY.vocab_size,
+        TINY.n_embd,
+    )
     assert state["lm_head.weight"] is state["transformer.wte.weight"]
 
 
@@ -57,7 +64,8 @@ def test_build_loads_every_weight_but_the_routers():
     sources = experts()
     model = btx.build(TINY, sources, top_k=2, layers=[1])
     torch.testing.assert_close(
-        model.transformer.h[1].mlp.experts[2].c_fc.weight, sources[2]["transformer.h.1.mlp.c_fc.weight"]
+        model.transformer.h[1].mlp.experts[2].c_fc.weight,
+        sources[2]["transformer.h.1.mlp.c_fc.weight"],
     )
     assert model.lm_head.weight is model.transformer.wte.weight
 
@@ -67,7 +75,8 @@ def test_build_takes_any_number_of_experts():
     model = btx.build(TINY, sources, top_k=2, layers=[1])
     assert len(model.transformer.h[1].mlp.experts) == 5
     torch.testing.assert_close(
-        model.transformer.h[1].mlp.experts[4].c_proj.weight, sources[4]["transformer.h.1.mlp.c_proj.weight"]
+        model.transformer.h[1].mlp.experts[4].c_proj.weight,
+        sources[4]["transformer.h.1.mlp.c_proj.weight"],
     )
 
 
@@ -92,7 +101,8 @@ def test_active_parameters_count_only_the_routed_experts():
 
 def test_previous_outputs(tmp_path):
     assert btx.previous_outputs(tmp_path) == []
-    written = {"model.pt", "train.log", "submission.log", "submission_test.log", "dev_window_losses_0.pt"}
+    written = {"model.pt", "train.log", "submission.log", "submission_test.log"}
+    written |= {"dev_window_losses_0.json", "dev_window_losses.json"}
     for name in [*written, "notes.txt"]:
         (tmp_path / name).touch()
     assert {path.name for path in btx.previous_outputs(tmp_path)} == written  # never files the workflow did not write
@@ -102,7 +112,14 @@ def test_previous_outputs_of_a_missing_directory(tmp_path):
     assert btx.previous_outputs(tmp_path / "new") == []
 
 
-@pytest.mark.parametrize("bad", [["--steps", "0"], ["--batch-size", "5", "--micro-batch", "2"], ["--micro-batch", "0"]])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["--steps", "0"],
+        ["--batch-size", "5", "--micro-batch", "2"],
+        ["--micro-batch", "0"],
+    ],
+)
 def test_parse_args_rejects_untrainable_settings(bad):
     with pytest.raises(SystemExit):
         btx.parse_args(["--out", "runs/x", "--steps", "10", *bad])  # the later --steps wins
@@ -113,7 +130,10 @@ def test_save_stages_and_replaces_both_files(tmp_path):
     model = moe.to_btx(gpt.GPT(TINY), n_experts=4, top_k=2)
     (tmp_path / "model_def.py").write_text("stale")
     btx.save(model, tmp_path)
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.pt", "model_def.py"]  # staging removed
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "model.pt",
+        "model_def.py",
+    ]  # staging removed
     assert (tmp_path / "model_def.py").read_text() == (btx.ROOT / "solutions" / "moe_model_def.py").read_text()
 
 
@@ -127,8 +147,19 @@ def test_identical_experts_match_the_dense_model():
     source = experts(1)[0]
     dense = gpt.GPT(TINY).eval()
     embedding = source["transformer.wte.weight"][: TINY.vocab_size]
-    dense.load_state_dict({**source, "transformer.wte.weight": embedding, "lm_head.weight": embedding})
+    dense.load_state_dict(
+        {
+            **source,
+            "transformer.wte.weight": embedding,
+            "lm_head.weight": embedding,
+        }
+    )
     routed = btx.build(TINY, [source] * 4, top_k=2, layers=None).eval()  # top-2 weights sum to 1
-    x = torch.randint(0, TINY.vocab_size, (2, TINY.block_size), generator=torch.Generator().manual_seed(0))
+    x = torch.randint(
+        0,
+        TINY.vocab_size,
+        (2, TINY.block_size),
+        generator=torch.Generator().manual_seed(0),
+    )
     with torch.no_grad():
         torch.testing.assert_close(routed(x), dense(x))

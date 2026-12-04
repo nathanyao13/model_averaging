@@ -15,7 +15,10 @@ def dev_dir(tmp_path):
     rng = np.random.default_rng(0)
     for domain in evaluation.DOMAINS:
         # 3 windows plus a remainder: with batch=2, a full batch, a partial batch and trimmed tokens
-        data.write_tokens(tmp_path / f"{domain}.bin", rng.integers(0, evaluation.VOCAB, 3 * evaluation.T + 7))
+        data.write_tokens(
+            tmp_path / f"{domain}.bin",
+            rng.integers(0, evaluation.VOCAB, 3 * evaluation.T + 7),
+        )
     return tmp_path
 
 
@@ -29,6 +32,13 @@ def test_score_matches_the_scorer_and_restores_mode(dev_dir):
         create_submission.file_loss(model, data.read_tokens(dev_dir / f"{d}.bin"), 2, "cpu") for d in evaluation.DOMAINS
     ]
     assert evaluation.score(losses) == pytest.approx(sum(expected) / len(expected), abs=1e-5)
+
+
+def test_save_and_load_round_trip_exactly(tmp_path):
+    losses = {d: torch.rand(5, generator=torch.Generator().manual_seed(i)) for i, d in enumerate(evaluation.DOMAINS)}
+    evaluation.save(losses, tmp_path / "losses.json")
+    loaded = evaluation.load(tmp_path / "losses.json")
+    assert loaded.keys() == losses.keys() and all(torch.equal(loaded[d], losses[d]) for d in losses)
 
 
 def test_bootstrap_of_a_constant_shift_is_exact():

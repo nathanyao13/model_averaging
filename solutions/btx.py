@@ -23,9 +23,10 @@ serves only as a reference.
     python3 code/create_submission.py runs/btx
 
 ({0..11} is bash brace expansion: layers 0 to 11. The top-1 run, Switch routing, is about 124M active and 295M
-total.) Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log, and dev_window_losses_<step>.pt
-per dev evaluation to --out, which must not hold an earlier run's outputs unless --overwrite is passed. With
---eval-every, the model is also saved at each evaluation, so a failed run keeps its last evaluated checkpoint.
+total.) Writes model.pt, model_def.py (a copy of moe_model_def.py), train.log, dev_window_losses_<step>.json
+per dev evaluation (the compute curve), and a copy of the last as dev_window_losses.json (the final model) to
+--out, which must not hold an earlier run's outputs unless --overwrite is passed. With --eval-every, the model
+is also saved at each evaluation, so a failed run keeps its last evaluated checkpoint.
 """
 
 import argparse
@@ -54,7 +55,13 @@ import training  # noqa: E402
 
 logger = logging.getLogger(__name__)
 ACTIVE_LIMIT = 150_000_000  # README rule 3: active parameters per token
-DEFAULT_LAYERS = [3, 5, 7, 9, 11]  # every other block (GShard sec. 2.1), 5 to stay under ACTIVE_LIMIT with top-2
+DEFAULT_LAYERS = [
+    3,
+    5,
+    7,
+    9,
+    11,
+]  # every other block (GShard sec. 2.1), 5 to stay under ACTIVE_LIMIT with top-2
 
 
 def moe_state_dict(experts: list[checkpoints.StateDict], layers: list[int], vocab_size: int) -> checkpoints.StateDict:
@@ -64,7 +71,10 @@ def moe_state_dict(experts: list[checkpoints.StateDict], layers: list[int], voca
     rest, ffns = merging.split_ffn(experts)
     mean_ffn = merging.average(ffns)
     state = dict(rest)
-    for name, mean in mean_ffn.items():  # transformer.h.{i}.mlp.{c_fc,c_proj}.{weight,bias}
+    for (
+        name,
+        mean,
+    ) in mean_ffn.items():  # transformer.h.{i}.mlp.{c_fc,c_proj}.{weight,bias}
         if int(name.split(".")[2]) in layers:
             state |= {name.replace(".mlp.", f".mlp.experts.{e}."): ffn[name] for e, ffn in enumerate(ffns)}
         else:
@@ -73,7 +83,12 @@ def moe_state_dict(experts: list[checkpoints.StateDict], layers: list[int], voca
     return state
 
 
-def build(config: gpt.Config, experts: list[checkpoints.StateDict], top_k: int, layers: list[int] | None) -> gpt.GPT:
+def build(
+    config: gpt.Config,
+    experts: list[checkpoints.StateDict],
+    top_k: int,
+    layers: list[int] | None,
+) -> gpt.GPT:
     """A BTX model (MoE in `layers`, default all) with every weight but the routers loaded from the experts."""
     model = moe.to_btx(gpt.GPT(config), n_experts=len(experts), top_k=top_k, layers=layers)
     state = moe_state_dict(experts, model.moe_settings["layers"], config.vocab_size)
@@ -106,7 +121,10 @@ def limit_violations(total: int, active: float) -> list[str]:
 def previous_outputs(out: Path) -> list[Path]:
     """Files that an earlier run of this script, or create_submission.py, left in `out`."""
     named = [out / name for name in ("model.pt", "model_def.py", "train.log")]
-    globbed = [*out.glob("submission*.log"), *out.glob("dev_window_losses_*.pt")]
+    globbed = [
+        *out.glob("submission*.log"),
+        *out.glob("dev_window_losses*.json"),
+    ]
     return [path for path in named if path.exists()] + sorted(globbed)
 
 
@@ -123,21 +141,40 @@ def save(model: gpt.GPT, out: Path) -> None:
     logger.info("saved %s and model_def.py", out / "model.pt")
 
 
-def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> None:
+def evaluate(model: gpt.GPT, args: argparse.Namespace, step: int) -> evaluation.Losses:
     """Log dev loss against training tokens (the compute curve) and save the per-window losses, for paired
-    bootstrap intervals, as dev_window_losses_<step>.pt."""
+    bootstrap intervals, as dev_window_losses_<step>.json."""
     losses = evaluation.window_losses(model, "cuda")
     by_domain = " | ".join(f"{d} {w.mean().item():.4f}" for d, w in losses.items())
     tokens = step * args.batch_size * model.config.block_size
-    logger.info("dev step %d | tokens %d | %s | mean %.4f", step, tokens, by_domain, evaluation.score(losses))
-    torch.save(losses, args.out / f"dev_window_losses_{step}.pt")
+    logger.info(
+        "dev step %d | tokens %d | %s | mean %.4f",
+        step,
+        tokens,
+        by_domain,
+        evaluation.score(losses),
+    )
+    evaluation.save(losses, args.out / f"dev_window_losses_{step}.json")
+    return losses
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--out", required=True, type=Path, help="output directory")
-    parser.add_argument("--overwrite", action="store_true", help="delete an earlier run's outputs in --out first")
-    parser.add_argument("--steps", required=True, type=int, help="optimizer steps (set from measured throughput)")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="delete an earlier run's outputs in --out first",
+    )
+    parser.add_argument(
+        "--steps",
+        required=True,
+        type=int,
+        help="optimizer steps (set from measured throughput)",
+    )
     parser.add_argument(
         "--top-k",
         type=int,
@@ -166,17 +203,54 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="add the generalist as a fifth expert (BTX sec. 4.1.1)",
     )
     parser.add_argument(
-        "--over-limit", action="store_true", help="allow > 150M active or > 300M total parameters (reference runs)"
+        "--over-limit",
+        action="store_true",
+        help="allow > 150M active or > 300M total parameters (reference runs)",
     )
-    parser.add_argument("--eval-every", type=int, default=0, help="steps between dev evaluations (0: only at the end)")
-    parser.add_argument("--alpha", type=float, default=0.01, help="load-balancing loss weight (BTX sec. 4.1.1)")
-    parser.add_argument("--lr", type=float, default=1e-4, help="peak learning rate (BTX sec. 4.1.2)")
+    parser.add_argument(
+        "--eval-every",
+        type=int,
+        default=0,
+        help="steps between dev evaluations (0: only at the end)",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=0.01,
+        help="load-balancing loss weight (BTX sec. 4.1.1)",
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default=1e-4,
+        help="peak learning rate (BTX sec. 4.1.2)",
+    )
     parser.add_argument("--warmup", type=int, default=100, help="warmup steps (BTX sec. 4.1.2)")
-    parser.add_argument("--final", type=float, default=0.1, help="final lr as a fraction of peak (BTX sec. 4.1.2)")
-    parser.add_argument("--weight-decay", type=float, default=0.1, help="AdamW weight decay (BTX sec. 4.1.2)")
-    parser.add_argument("--batch-size", type=int, default=32, help="sequences of 2,048 tokens per step")
+    parser.add_argument(
+        "--final",
+        type=float,
+        default=0.1,
+        help="final lr as a fraction of peak (BTX sec. 4.1.2)",
+    )
+    parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=0.1,
+        help="AdamW weight decay (BTX sec. 4.1.2)",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=32,
+        help="sequences of 2,048 tokens per step",
+    )
     parser.add_argument("--micro-batch", type=int, default=4, help="sequences per forward pass")
-    parser.add_argument("--seed", type=int, default=0, help="router initialization and data order")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="router initialization and data order",
+    )
     args = parser.parse_args(argv)
     # Checked here, not only in training.train, so an --overwrite run that cannot train keeps the earlier outputs.
     if args.steps < 1:
@@ -206,7 +280,10 @@ def main() -> None:
     model = build(config, [loaded[name] for name in names], args.top_k, args.layers).cuda()
     del loaded  # up to 2.5 GB of host memory, no longer needed
     pools: list[np.ndarray] = [data.read_tokens(str(ROOT / "pool" / f"{d}.bin")) for d in checkpoints.DOMAINS]
-    active = active_parameters(model, torch.from_numpy(pools[0][: config.block_size].astype(np.int64)).cuda())
+    active = active_parameters(
+        model,
+        torch.from_numpy(pools[0][: config.block_size].astype(np.int64)).cuda(),
+    )
     total = create_submission.count_parameters(model)
     violations = limit_violations(total, active)
     if violations and not args.over_limit:
@@ -220,7 +297,10 @@ def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(args.out / "train.log", mode="w")],
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(args.out / "train.log", mode="w"),
+        ],
     )
     logger.info("settings: %s", vars(args))
     logger.info("experts: %s", names)
@@ -254,7 +334,8 @@ def main() -> None:
         on_step=save_and_evaluate,
     )
     save(model, args.out)  # before the final evaluation, so a failed evaluation loses no training
-    evaluate(model, args, args.steps)
+    # The saved model's losses under the name scripts/run.sh reuses instead of scoring the model again.
+    evaluation.save(evaluate(model, args, args.steps), args.out / "dev_window_losses.json")
 
 
 if __name__ == "__main__":

@@ -255,8 +255,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Checked here, not only in training.train, so an --overwrite run that cannot train keeps the earlier outputs.
     if args.steps < 1:
         parser.error("--steps must be at least 1")
-    if args.micro_batch < 1 or args.batch_size % args.micro_batch:
-        parser.error("--micro-batch must be positive and divide --batch-size")
+    if args.micro_batch < 1 or args.batch_size < 1 or args.batch_size % args.micro_batch:
+        parser.error("--batch-size and --micro-batch must be positive, and --micro-batch must divide --batch-size")
     return args
 
 

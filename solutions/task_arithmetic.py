@@ -14,9 +14,7 @@ import gpt  # noqa: E402
 import merging  # noqa: E402
 
 
-def merge(
-    seed: checkpoints.StateDict, experts: Iterable[checkpoints.StateDict], scale: float
-) -> checkpoints.StateDict:
+def merge(seed: checkpoints.StateDict, experts: Iterable[checkpoints.StateDict], scale: float) -> checkpoints.StateDict:
     vectors = [checkpoints.task_vector(expert, seed) for expert in experts]
     mean_delta = merging.average(vectors)
     return checkpoints.add(seed, mean_delta, scale=scale * len(vectors))
@@ -25,7 +23,9 @@ def merge(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="output directory")
-    parser.add_argument("--scale", type=float, default=0.25, help="multiplier on the sum of task vectors (default: 0.25)")
+    parser.add_argument(
+        "--scale", type=float, default=0.25, help="multiplier on the sum of task vectors (default: 0.25)"
+    )
     args = parser.parse_args()
 
     header, seed = checkpoints.load("seed")

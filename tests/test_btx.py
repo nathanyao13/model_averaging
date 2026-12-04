@@ -118,6 +118,7 @@ def test_previous_outputs_of_a_missing_directory(tmp_path):
         ["--steps", "0"],
         ["--batch-size", "5", "--micro-batch", "2"],
         ["--micro-batch", "0"],
+        ["--batch-size", "0"],
     ],
 )
 def test_parse_args_rejects_untrainable_settings(bad):

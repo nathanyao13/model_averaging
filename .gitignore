@@ -1,5 +1,7 @@
 models/
 pool/
 runs/
+/results/
+/model_averaging_handoff/
 __pycache__/
 submission.zip

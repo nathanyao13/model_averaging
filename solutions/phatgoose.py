@@ -302,6 +302,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def check_ranks(args: argparse.Namespace, config: gpt.Config) -> None:
+    """Exit if a rank exceeds n_embd, the smallest dimension of a block linear (merging.low_rank's limit), before
+    any output is touched. parse_args cannot check this: the dimension comes from the seed's header."""
+    ranks = [args.rank, *(args.reconstruction_ranks or [])]
+    if max(ranks) > config.n_embd:
+        raise SystemExit(f"ranks must be at most {config.n_embd}, the smallest dimension of a block linear")
+
+
 def reconstruct(args: argparse.Namespace, config: gpt.Config, seed: checkpoints.StateDict, sources: dict) -> None:
     """--reconstruction-ranks: score the seed, then seed + B A for each expert and rank."""
     model = gpt.GPT(config)
@@ -324,8 +332,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
 
     config = gpt.config_from_header(gpt.read_header(checkpoints.path("seed")))
-    if max(args.rank, *(args.reconstruction_ranks or [])) > config.n_embd:  # merging.low_rank: rank <= min(shape)
-        raise SystemExit(f"ranks must be at most {config.n_embd}, the smallest dimension of a block linear")
+    check_ranks(args, config)
     names = [f"expert_{domain}" for domain in checkpoints.DOMAINS] + ["generalist"] * args.generalist_expert
     seed = checkpoints.load("seed")[1]
     sources = {name: checkpoints.load(name)[1] for name in names}

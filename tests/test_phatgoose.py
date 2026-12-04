@@ -157,6 +157,25 @@ def test_limit_violations():
 
 
 @pytest.mark.parametrize(
+    "argv, ok",
+    [
+        ([], True),  # the default run: --rank only (regression: max() of one int raised TypeError)
+        (["--rank", "8"], True),
+        (["--rank", "9"], False),
+        (["--reconstruction-ranks", "4", "8"], True),
+        (["--reconstruction-ranks", "4", "9"], False),
+    ],
+)
+def test_check_ranks(argv, ok):
+    args = phatgoose.parse_args(["--out", "runs/x", "--rank", "2", *argv])  # a later --rank wins
+    if ok:
+        phatgoose.check_ranks(args, TINY)
+    else:
+        with pytest.raises(SystemExit):
+            phatgoose.check_ranks(args, TINY)
+
+
+@pytest.mark.parametrize(
     "bad",
     [
         ["--steps", "0"],

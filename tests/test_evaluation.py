@@ -15,7 +15,10 @@ def dev_dir(tmp_path):
     rng = np.random.default_rng(0)
     for domain in evaluation.DOMAINS:
         # 3 windows plus a remainder: with batch=2, a full batch, a partial batch and trimmed tokens
-        data.write_tokens(tmp_path / f"{domain}.bin", rng.integers(0, evaluation.VOCAB, 3 * evaluation.T + 7))
+        data.write_tokens(
+            tmp_path / f"{domain}.bin",
+            rng.integers(0, evaluation.VOCAB, 3 * evaluation.T + 7),
+        )
     return tmp_path
 
 

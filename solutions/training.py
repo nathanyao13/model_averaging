@@ -77,7 +77,10 @@ def constant(step: int, *, warmup: int) -> float:
 
 
 def adamw(
-    model: torch.nn.Module, lr: float, weight_decay: float, betas: tuple[float, float] = (0.9, 0.95)
+    model: torch.nn.Module,
+    lr: float,
+    weight_decay: float,
+    betas: tuple[float, float] = (0.9, 0.95),
 ) -> torch.optim.AdamW:
     """AdamW over the muP groups (gpt.optimizer_groups), each at lr * lr_mult. Frozen parameters get no
     gradient, so they are never updated or decayed. Weight decay: BTX 0.1, PHATGOOSE 0."""
@@ -101,16 +104,18 @@ def train(
     on_step: Callable[[int], None] | None = None,
 ) -> list[float]:
     """Minimize next-token cross-entropy plus aux_loss(model) with bf16 autocast, gradient accumulation and
-    gradient-norm clipping, calling on_step(completed_steps) after each step (e.g. to score dev). `optimizer`
-    comes from adamw(). Returns each step's mean cross-entropy. Raises RuntimeError if a gradient is NaN or
-    infinite."""
+    gradient-norm clipping, calling on_step(completed_steps) after each step (e.g. to score dev). The logged
+    seconds are training time: on_step's time is excluded. `optimizer` comes from adamw(). Returns each step's
+    mean cross-entropy. Raises RuntimeError if a gradient is NaN or infinite."""
     if batch_size % micro_batch:
         raise ValueError(f"batch_size {batch_size} is not a multiple of micro_batch {micro_batch}")
     accum = batch_size // micro_batch
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    losses, start = [], time.time()
+    losses, seconds = [], 0.0
+    on_cuda = next(model.parameters()).is_cuda
     for step in range(steps):
+        start = time.perf_counter()
         base_lr = optimizer.param_groups[0]["lr"] / optimizer.param_groups[0]["lr_mult"]
         step_loss = step_aux = 0.0
         for _ in range(accum):
@@ -121,6 +126,9 @@ def train(
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
         scheduler.step()
+        if on_cuda:
+            torch.cuda.synchronize()  # CUDA runs asynchronously: count the optimizer's queued kernels here
+        seconds += time.perf_counter() - start
         losses.append(step_loss)
         if (step + 1) % log_every == 0 or step + 1 == steps:
             logger.info(
@@ -130,7 +138,7 @@ def train(
                 step_loss,
                 step_aux,
                 base_lr,
-                time.time() - start,
+                seconds,
             )
         if on_step is not None:
             on_step(step + 1)
@@ -138,7 +146,11 @@ def train(
 
 
 def _backward(
-    model: torch.nn.Module, x: torch.Tensor, y: torch.Tensor, aux_loss: AuxLoss | None, scale: float
+    model: torch.nn.Module,
+    x: torch.Tensor,
+    y: torch.Tensor,
+    aux_loss: AuxLoss | None,
+    scale: float,
 ) -> tuple[float, float]:
     """Backpropagate (cross-entropy + aux) * scale for one micro-batch; return both losses."""
     with torch.autocast(x.device.type, dtype=torch.bfloat16):

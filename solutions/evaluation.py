@@ -55,7 +55,11 @@ def _file_window_losses(model: torch.nn.Module, path: str, device: str, batch: i
         x, y = chunk[:-1].view(b, T), chunk[1:].view(b, T)
         with torch.autocast(torch.device(device).type, dtype=torch.bfloat16):
             logits = create_submission.logits_of(model, x)
-        loss = F.cross_entropy(logits[..., :VOCAB].float().reshape(-1, VOCAB), y.reshape(-1), reduction="none")
+        loss = F.cross_entropy(
+            logits[..., :VOCAB].float().reshape(-1, VOCAB),
+            y.reshape(-1),
+            reduction="none",
+        )
         losses.append(loss.view(b, T).mean(1).cpu())
     return torch.cat(losses)
 

@@ -250,13 +250,14 @@ def test_logged_training_time_excludes_on_step(caplog):
             optimizer,
             LambdaLR(optimizer, lambda step: 1.0),
             get_batch,
-            steps=2,
+            steps=3,
             batch_size=2,
             micro_batch=2,
             on_step=lambda step: time.sleep(1.0),
         )
+    # The last line is logged after 2 of the 3 sleeps: counting them would log at least 2 s.
     logged_seconds = float(caplog.messages[-1].rsplit("| ", 1)[1].rstrip("s"))
-    assert logged_seconds < 2.0  # the 2 s on_step slept is not counted
+    assert logged_seconds < 1.5
 
 
 def test_train_raises_on_nonfinite_gradient():

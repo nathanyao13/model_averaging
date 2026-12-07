@@ -2,6 +2,8 @@
 
 Nathan Yao and Justin Fung
 
+https://github.com/nathanyao13/model_averaging
+
 ## Reproduce the submitted model
 
 The submitted recipe is **BTX-1200**. Its code was run at commit `eab6148a340587a8ee7a176ecfd12d93e8963434`, which is the source snapshot in `code.zip`.
